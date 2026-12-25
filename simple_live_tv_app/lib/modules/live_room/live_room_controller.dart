@@ -93,6 +93,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     liveDanmaku.stop();
 
     loadData();
+    if (showDanmakuState.value) {
+      danmakuController?.resume();
+    }
   }
 
   /// 初始化弹幕接收事件
@@ -205,19 +208,24 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     currentQualityInfo.value = qualites[currentQuality].quality;
     currentLineInfo.value = "";
     currentLineIndex = -1;
-    var playUrl = await site.liveSite
-        .getPlayUrls(detail: detail.value!, quality: qualites[currentQuality]);
-    if (playUrl.urls.isEmpty) {
+    try {
+      var playUrl = await site.liveSite
+          .getPlayUrls(detail: detail.value!, quality: qualites[currentQuality]);
+      if (playUrl.urls.isEmpty) {
+        SmartDialog.showToast("无法读取播放地址");
+        return;
+      }
+      playUrls.value = playUrl.urls;
+      playHeaders = playUrl.headers;
+      currentLineIndex = 0;
+      currentLineInfo.value = "线路${currentLineIndex + 1}";
+      //重置错误次数
+      mediaErrorRetryCount = 0;
+      setPlayer();
+    } catch (e) {
+      Log.logPrint(e);
       SmartDialog.showToast("无法读取播放地址");
-      return;
     }
-    playUrls.value = playUrl.urls;
-    playHeaders = playUrl.headers;
-    currentLineIndex = 0;
-    currentLineInfo.value = "线路${currentLineIndex + 1}";
-    //重置错误次数
-    mediaErrorRetryCount = 0;
-    setPlayer();
   }
 
   void changePlayLine(int index) {
@@ -242,6 +250,44 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     Log.d("播放链接\r\n：${playUrls[currentLineIndex]}");
   }
 
+  int _urlRefreshCount = 0;
+  bool _isRecovering = false;
+
+  Future<void> _handleAllLinesFailed({String? error}) async {
+    if (_isRecovering) return;
+    _isRecovering = true;
+    try {
+      bool isLiving = true;
+      try {
+        isLiving = await site.liveSite.getLiveStatus(roomId: roomId);
+      } catch (e) {
+        Log.logPrint(e);
+      }
+      if (!isLiving) {
+        liveStatus.value = false;
+        return;
+      }
+      if (_urlRefreshCount < 3) {
+        _urlRefreshCount += 1;
+        Log.d("所有线路均失败，确认仍在直播，第$_urlRefreshCount次重新获取播放地址");
+        await Future.delayed(const Duration(seconds: 2));
+        try {
+          detail.value = await site.liveSite.getRoomDetail(roomId: roomId);
+        } catch (e) {
+          Log.logPrint(e);
+        }
+        getPlayUrl();
+        return;
+      }
+      errorMsg.value = "播放失败";
+      if (error != null) {
+        SmartDialog.showToast("播放失败:$error");
+      }
+    } finally {
+      _isRecovering = false;
+    }
+  }
+
   @override
   void mediaEnd() async {
     if (mediaErrorRetryCount < 2) {
@@ -257,13 +303,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
 
     Log.d("播放结束");
-    // 遍历线路，如果全部链接都断开就是直播结束了
+    // 遍历线路，如果全部链接都断开，先确认直播状态再决定是否刷新地址或标记下播
     if (playUrls.length - 1 == currentLineIndex) {
-      liveStatus.value = false;
+      await _handleAllLinesFailed();
     } else {
       changePlayLine(currentLineIndex + 1);
-
-      //setPlayer();
     }
   }
 
@@ -283,11 +327,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
 
     if (playUrls.length - 1 == currentLineIndex) {
-      errorMsg.value = "播放失败";
-      SmartDialog.showToast("播放失败:$error");
+      await _handleAllLinesFailed(error: error);
     } else {
-      //currentLineIndex += 1;
-      //setPlayer();
       changePlayLine(currentLineIndex + 1);
     }
   }
@@ -358,6 +399,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     rxSite.value = site;
     rxRoomId.value = roomId;
+    _urlRefreshCount = 0;
+    _isRecovering = false;
+    mediaErrorRetryCount = 0;
+    errorMsg.value = "";
 
     // 清除全部消息
     liveDanmaku.stop();
@@ -372,6 +417,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     // 刷新信息
     loadData();
+
+    // 恢复弹幕
+    if (showDanmakuState.value) {
+      danmakuController?.resume();
+    }
   }
 
   void nextChannel() {
@@ -433,6 +483,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     //返回前台
     if (state == AppLifecycleState.resumed) {
       Log.d("返回前台");
+      // 恢复弹幕
+      if (showDanmakuState.value) {
+        danmakuController?.resume();
+      }
       isBackground = false;
     }
   }
